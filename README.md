@@ -29,3 +29,7 @@ Hasil: vocals.onnx, drums.onnx, bass.onnx, other.onnx. Salin ke HP.
 Upload ISI folder proyek ini (bukan folder pembungkusnya) ke repo GitHub, termasuk `.github/workflows/build.yml`.
 Tiap push/commit, GitHub membangun APK debug. Unduh dari tab **Actions** -> pilih run -> **Artifacts** -> `FuruMusic-debug-apk`.
 File model `.onnx` tidak masuk repo (ada di `.gitignore`); salin langsung ke HP.
+
+## Model UMX tanpa PC
+Di GitHub: tab **Actions** -> **Export UMX models** -> **Run workflow**. Setelah selesai, unduh artifact `umx-models`
+(zip berisi vocals/drums/bass/other .onnx), ekstrak di HP, lalu impor lewat aplikasi.
