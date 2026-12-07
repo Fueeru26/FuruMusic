@@ -1,0 +1,45 @@
+name: Separate song (6 stems, Demucs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      song:
+        description: 'Path lagu di repo, mis. songs/lagu.mp3'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  separate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Demucs (torch CPU)
+        run: |
+          pip install torch==2.4.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install "numpy<2" demucs==4.0.1
+
+      - name: Separate (htdemucs_6s)
+        run: |
+          test -f "${{ inputs.song }}" || { echo "File tidak ditemukan: ${{ inputs.song }}"; exit 1; }
+          python -m demucs -n htdemucs_6s --out out "${{ inputs.song }}"
+          find out -type f
+
+      - name: Upload stems
+        uses: actions/upload-artifact@v4
+        with:
+          name: stems-6
+          path: out/htdemucs_6s/*/*.wav
+          if-no-files-found: error
+          retention-days: 7

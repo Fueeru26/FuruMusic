@@ -1,35 +1,28 @@
-# FuruMusic (AndroidIDE)
+# FuruMusic
 
-Mixer multi-stem + pemisah stem **di HP** (Open-Unmix / ONNX Runtime) atau lewat server (Demucs).
+Mixer multi-stem + pemisah 6 stem (vocals, drums, bass, guitar, piano, other) **langsung di HP**
+memakai HTDemucs (`htdemucs_6s`) lewat ONNX Runtime.
 
-## 1. Build di AndroidIDE
-1. Ekstrak zip ke folder proyek AndroidIDE, buka lewat "Open saved project".
-2. Tunggu Gradle sync (internet dibutuhkan untuk mengunduh ONNX Runtime), lalu Run / Build APK.
-   `gradlew` yang disertakan tidak butuh `gradle-wrapper.jar`: ia memakai Gradle >= 8.2 yang sudah ada,
-   atau mengunduh Gradle 8.2 sekali saja (butuh internet + curl/wget). Jika muncul "Permission denied",
-   jalankan `chmod +x gradlew` di terminal. Build ini butuh JDK 17 (gradlew mencarinya otomatis; jika belum ada: `apt install openjdk-17-jdk`).
+## 1. Build APK
+Push ke GitHub -> tab **Actions** -> **Build Debug APK** -> unduh artifact `FuruMusic-debug-apk`.
 
-## 2. Siapkan model UMX (sekali, di PC)
-    pip install torch openunmix onnx onnxruntime numpy
-    python tools/export_umx_onnx.py
-Hasil: vocals.onnx, drums.onnx, bass.onnx, other.onnx. Salin ke HP.
+## 2. Buat model (sekali, tanpa PC)
+Actions -> **Export Demucs model (ONNX)** -> Run workflow. Skrip memverifikasi hasil ONNX terhadap
+Demucs asli; jika lolos, unduh artifact `htdemucs_6s-onnx` (berisi `htdemucs_6s.onnx`), ekstrak di HP.
 
 ## 3. Pakai
-- **Impor Model UMX**: pilih keempat file .onnx sekaligus (nama file harus memuat vocals/drums/bass/other).
-- **Pisahkan (di HP)**: pilih lagu MP3/FLAC/AAC dari penyimpanan. Biarkan aplikasi terbuka sampai selesai.
-- **Buka Stem**: muat stem yang sudah ada.
-- **Pisahkan (Server)**: opsi Demucs lewat `server/server.py`.
+1. **Impor Model Demucs** -> pilih `htdemucs_6s.onnx` (sekali saja).
+2. **Pisahkan (di HP)** -> pilih lagu MP3/FLAC. Berjalan sebagai foreground service (ada notifikasi,
+   aman jika layar mati / pindah aplikasi). Tombol **Batal** tersedia.
+3. Keenam stem otomatis masuk ke mixer (volume, Mute/Solo, seek, kecepatan).
 
-## Catatan teknis
-- Audio didekode dengan MediaCodec ke 44.1 kHz stereo; FLAC butuh Android 8.1+.
-- Lagu diproses per segmen ~14 detik (overlap 1 detik), jadi memori kecil untuk lagu panjang.
-- Hasil memakai soft mask (tanpa Wiener filtering), kualitasnya di bawah Demucs.
+## Cara kerja
+- Inti jaringan HTDemucs diekspor ke ONNX; STFT/ISTFT dikerjakan Java (`DemucsDsp`), identik dengan
+  `tools/demucs_numpy.py`.
+- Lagu dipotong 7,8 detik dengan overlap 25%, bobot segitiga (sama seperti `demucs.apply_model`),
+  hasil ditulis streaming ke WAV 16-bit.
+- Lagu didekode ke 44,1 kHz stereo; FLAC butuh Android 8.1+.
 
-## Build lewat GitHub Actions
-Upload ISI folder proyek ini (bukan folder pembungkusnya) ke repo GitHub, termasuk `.github/workflows/build.yml`.
-Tiap push/commit, GitHub membangun APK debug. Unduh dari tab **Actions** -> pilih run -> **Artifacts** -> `FuruMusic-debug-apk`.
-File model `.onnx` tidak masuk repo (ada di `.gitignore`); salin langsung ke HP.
-
-## Model UMX tanpa PC
-Di GitHub: tab **Actions** -> **Export UMX models** -> **Run workflow**. Setelah selesai, unduh artifact `umx-models`
-(zip berisi vocals/drums/bass/other .onnx), ekstrak di HP, lalu impor lewat aplikasi.
+## Opsional
+- `Separate song (6 stems, Demucs)`: pemisahan di server GitHub (cadangan jika di HP terlalu lambat).
+- `server/`: server Demucs untuk PC; isi URL-nya di aplikasi lalu **Pisahkan (Server)**.

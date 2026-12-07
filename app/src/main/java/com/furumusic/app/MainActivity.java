@@ -3,9 +3,11 @@ package com.furumusic.app;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,9 +16,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -29,6 +31,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
@@ -38,28 +41,53 @@ public class MainActivity extends Activity {
 
     private static final int REQ_STEMS = 1;
     private static final int REQ_SONG = 2;
-    private static final int REQ_MODELS = 3;
+    private static final int REQ_MODEL = 3;
     private static final int REQ_LOCAL = 4;
-    private static final int ACCENT = 0xFFE5105F;
+    private static final int REQ_NOTIF = 100;
 
     private StemEngine engine;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private LinearLayout stemList;
-    private TextView status, timeText;
+    private TextView status, timeText, modelStatus;
     private SeekBar progress;
-    private Button playBtn, speedBtn;
+    private ProgressBar sepBar;
+    private Button playBtn, speedBtn, cancelBtn;
     private EditText serverEdit;
-    private CheckBox sixBox;
     private boolean userSeeking = false;
-    private boolean busy = false;
-    private TextView modelStatus;
     private final float[] speeds = {0.5f, 0.75f, 1f, 1.25f, 1.5f};
     private int speedIdx = 2;
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
+            // status pemisahan di HP (foreground service)
+            if (SeparationService.running) {
+                sepBar.setVisibility(View.VISIBLE);
+                cancelBtn.setVisibility(View.VISIBLE);
+                sepBar.setProgress(Math.round(SeparationService.fraction * 1000));
+                setStatus(SeparationService.message + " (" + Math.round(SeparationService.fraction * 100) + "%)");
+            } else {
+                sepBar.setVisibility(View.GONE);
+                cancelBtn.setVisibility(View.GONE);
+                List<File> res = SeparationService.result;
+                if (res != null) {
+                    SeparationService.result = null;
+                    List<Uri> uris = new ArrayList<>();
+                    List<String> names = new ArrayList<>();
+                    for (File f : res) {
+                        uris.add(Uri.fromFile(f));
+                        names.add(shortName(f.getName()));
+                    }
+                    loadStems(uris, names);
+                }
+                String err = SeparationService.error;
+                if (err != null) {
+                    SeparationService.error = null;
+                    setStatus("Gagal: " + err);
+                }
+            }
+
             if (engine.isLoaded()) {
                 int pos = engine.getPosition();
                 int dur = engine.getDuration();
@@ -124,7 +152,7 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         root.addView(title);
 
-        // Tombol buka stem / pisahkan
+        // Baris 1: buka stem / server
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         Button openBtn = new Button(this);
@@ -137,20 +165,15 @@ public class MainActivity extends Activity {
         row1.addView(sepBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         root.addView(row1);
 
+        // Baris 2: model + pemisahan di HP
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         Button modelBtn = new Button(this);
-        modelBtn.setText("Impor Model UMX");
-        modelBtn.setOnClickListener(v -> pickAudioAny(REQ_MODELS));
+        modelBtn.setText("Impor Model Demucs");
+        modelBtn.setOnClickListener(v -> pickAnyFile(REQ_MODEL));
         Button localBtn = new Button(this);
         localBtn.setText("Pisahkan (di HP)");
-        localBtn.setOnClickListener(v -> {
-            if (!UmxSeparator.modelsReady(modelDir())) {
-                toast("Impor 4 model dulu (vocals, drums, bass, other .onnx)");
-                return;
-            }
-            pickAudio(REQ_LOCAL, false);
-        });
+        localBtn.setOnClickListener(v -> onLocalClicked());
         row2.addView(modelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row2.addView(localBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         root.addView(row2);
@@ -161,27 +184,37 @@ public class MainActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         serverEdit = new EditText(this);
-        serverEdit.setHint("URL server, mis. http://192.168.1.5:5000");
+        serverEdit.setHint("URL server (opsional), mis. http://192.168.1.5:5000");
         serverEdit.setHintTextColor(0xFF888888);
         serverEdit.setTextColor(Color.WHITE);
         serverEdit.setSingleLine(true);
-        serverEdit.setText(prefs.getString("server", "http://192.168.1.5:5000"));
+        serverEdit.setTextSize(13);
+        serverEdit.setText(prefs.getString("server", ""));
         root.addView(serverEdit);
 
-        sixBox = new CheckBox(this);
-        sixBox.setText("6 stem (tambah piano & gitar)");
-        sixBox.setTextColor(Color.WHITE);
-        root.addView(sixBox);
-
-        status = label("Buka stem yang sudah ada, pisahkan lagu di HP (model UMX), atau lewat server.", 13, 0xFFBBBBBB);
+        status = label("Impor model Demucs sekali, lalu pisahkan lagu di HP (6 stem). Atau buka stem yang sudah ada.", 13, 0xFFBBBBBB);
         status.setPadding(0, dp(8), 0, dp(8));
         root.addView(status);
+
+        sepBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        sepBar.setMax(1000);
+        sepBar.setVisibility(View.GONE);
+        root.addView(sepBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        cancelBtn = new Button(this);
+        cancelBtn.setText("Batal");
+        cancelBtn.setVisibility(View.GONE);
+        cancelBtn.setOnClickListener(v -> {
+            SeparationService.cancel = true;
+            setStatus("Membatalkan...");
+        });
+        root.addView(cancelBtn);
 
         stemList = new LinearLayout(this);
         stemList.setOrientation(LinearLayout.VERTICAL);
         root.addView(stemList);
 
-        // Progress
+        // Progress lagu
         progress = new SeekBar(this);
         progress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -321,6 +354,13 @@ public class MainActivity extends Activity {
         startActivityForResult(i, req);
     }
 
+    private void pickAnyFile(int req) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, req);
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -341,17 +381,9 @@ public class MainActivity extends Activity {
         } else if (req == REQ_SONG && data.getData() != null) {
             separateViaServer(data.getData());
         } else if (req == REQ_LOCAL && data.getData() != null) {
-            separateLocally(data.getData());
-        } else if (req == REQ_MODELS) {
-            List<Uri> uris = new ArrayList<>();
-            if (data.getClipData() != null) {
-                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
-                    uris.add(data.getClipData().getItemAt(i).getUri());
-                }
-            } else if (data.getData() != null) {
-                uris.add(data.getData());
-            }
-            importModels(uris);
+            startLocalSeparation(data.getData());
+        } else if (req == REQ_MODEL && data.getData() != null) {
+            importModel(data.getData());
         }
     }
 
@@ -373,7 +405,28 @@ public class MainActivity extends Activity {
 
     // ----------------------------------------------------------- Loading
 
-    private void loadStems(final List<Uri> uris, final List<String> names) {
+    /** Urutan tampil stem: vokal, drum, bass, gitar, piano, lainnya. */
+    private static int stemRank(String n) {
+        String s = n.toLowerCase(Locale.US);
+        String[] order = {"vocal", "drum", "bass", "guitar", "gitar", "piano", "other"};
+        int[] rank = {0, 1, 2, 3, 3, 4, 5};
+        for (int i = 0; i < order.length; i++) {
+            if (s.contains(order[i])) return rank[i];
+        }
+        return 6;
+    }
+
+    private void loadStems(final List<Uri> rawUris, final List<String> rawNames) {
+        final List<Integer> idx = new ArrayList<>();
+        for (int i = 0; i < rawUris.size(); i++) idx.add(i);
+        Collections.sort(idx, (a, b) -> Integer.compare(stemRank(rawNames.get(a)), stemRank(rawNames.get(b))));
+        final List<Uri> uris = new ArrayList<>();
+        final List<String> names = new ArrayList<>();
+        for (int i : idx) {
+            uris.add(rawUris.get(i));
+            names.add(rawNames.get(i));
+        }
+
         if (engine.isPlaying()) {
             engine.pause();
             playBtn.setText("▶");
@@ -393,17 +446,117 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ------------------------------------------------ Demucs di HP (ONNX)
+
+    private File modelDir() {
+        File d = new File(getFilesDir(), "demucs");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private File modelFile() {
+        return new File(modelDir(), "htdemucs_6s.onnx");
+    }
+
+    private void refreshModelStatus() {
+        File f = modelFile();
+        if (f.exists()) {
+            modelStatus.setText("Model Demucs: ✓ (" + (f.length() / (1024 * 1024)) + " MB)");
+        } else {
+            modelStatus.setText("Model Demucs: ✗ belum diimpor");
+        }
+    }
+
+    private void importModel(final Uri u) {
+        setStatus("Mengimpor model...");
+        new Thread(() -> {
+            try {
+                File tmp = new File(modelDir(), "model.tmp");
+                try (InputStream in = getContentResolver().openInputStream(u);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                File dst = modelFile();
+                if (dst.exists()) dst.delete();
+                if (!tmp.renameTo(dst)) throw new Exception("Gagal menyimpan model");
+                runOnUiThread(() -> {
+                    refreshModelStatus();
+                    setStatus("Model diimpor. Sekarang tekan \"Pisahkan (di HP)\".");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> setStatus("Gagal mengimpor model: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void onLocalClicked() {
+        if (!modelFile().exists()) {
+            toast("Impor model Demucs dulu (htdemucs_6s.onnx)");
+            return;
+        }
+        if (SeparationService.running) {
+            toast("Sedang memproses");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
+        pickAudio(REQ_LOCAL, false);
+    }
+
+    private void startLocalSeparation(final Uri song) {
+        if (SeparationService.running) {
+            toast("Sedang memproses");
+            return;
+        }
+        if (engine.isPlaying()) {
+            engine.pause();
+            playBtn.setText("▶");
+        }
+        setStatus("Menyalin file lagu...");
+        new Thread(() -> {
+            try {
+                final File input = new File(getCacheDir(), "input.audio");
+                try (InputStream in = getContentResolver().openInputStream(song);
+                     FileOutputStream out = new FileOutputStream(input)) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                runOnUiThread(() -> {
+                    Intent i = new Intent(this, SeparationService.class);
+                    i.putExtra(SeparationService.EXTRA_INPUT, input.getAbsolutePath());
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        startForegroundService(i);
+                    } else {
+                        startService(i);
+                    }
+                    setStatus("Memulai pemisahan...");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> setStatus("Gagal menyalin lagu: " + e.getMessage()));
+            }
+        }).start();
+    }
+
     // ------------------------------------------------- Pemisahan via server
 
     private void separateViaServer(final Uri song) {
         final String base = serverEdit.getText().toString().trim().replaceAll("/+$", "");
-        final boolean six = sixBox.isChecked();
+        if (base.isEmpty()) {
+            toast("Isi URL server dulu");
+            return;
+        }
         getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("server", base).apply();
 
         setStatus("Mengunggah & memisahkan di server (bisa beberapa menit)...");
         new Thread(() -> {
             try {
-                URL url = new URL(base + "/separate?model=" + (six ? "htdemucs_6s" : "htdemucs"));
+                URL url = new URL(base + "/separate?model=htdemucs_6s");
                 HttpURLConnection c = (HttpURLConnection) url.openConnection();
                 c.setRequestMethod("POST");
                 c.setDoOutput(true);
@@ -423,7 +576,7 @@ public class MainActivity extends Activity {
                     throw new Exception("Server membalas HTTP " + c.getResponseCode());
                 }
 
-                File dir = new File(getCacheDir(), "stems");
+                File dir = new File(getFilesDir(), "stems");
                 if (!dir.exists()) dir.mkdirs();
                 File[] old = dir.listFiles();
                 if (old != null) for (File f : old) f.delete();
@@ -449,106 +602,6 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> loadStems(uris, names));
             } catch (Exception e) {
                 runOnUiThread(() -> setStatus("Gagal: " + e.getMessage()));
-            }
-        }).start();
-    }
-
-
-    // ------------------------------------------------ UMX di HP (ONNX)
-
-    private File modelDir() {
-        File d = new File(getFilesDir(), "umx");
-        if (!d.exists()) d.mkdirs();
-        return d;
-    }
-
-    private void pickAudioAny(int req) {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        startActivityForResult(i, req);
-    }
-
-    private void refreshModelStatus() {
-        StringBuilder sb = new StringBuilder("Model UMX: ");
-        for (String t : UmxSeparator.TARGETS) {
-            boolean ok = new File(modelDir(), t + ".onnx").exists();
-            sb.append(t).append(ok ? " ✓  " : " ✗  ");
-        }
-        modelStatus.setText(sb.toString());
-    }
-
-    private void importModels(final List<Uri> uris) {
-        setStatus("Mengimpor model...");
-        new Thread(() -> {
-            int ok = 0;
-            for (Uri u : uris) {
-                String name = displayName(u).toLowerCase(Locale.US);
-                String target = null;
-                for (String t : UmxSeparator.TARGETS) {
-                    if (name.contains(t)) target = t;
-                }
-                if (target == null || !name.endsWith(".onnx")) continue;
-                try (InputStream in = getContentResolver().openInputStream(u);
-                     FileOutputStream out = new FileOutputStream(new File(modelDir(), target + ".onnx"))) {
-                    byte[] buf = new byte[1 << 16];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    ok++;
-                } catch (Exception e) {
-                    // lanjut ke file berikutnya
-                }
-            }
-            final int count = ok;
-            runOnUiThread(() -> {
-                refreshModelStatus();
-                setStatus(count + " model diimpor. Nama file harus memuat vocals/drums/bass/other dan berakhiran .onnx.");
-            });
-        }).start();
-    }
-
-    private void separateLocally(final Uri song) {
-        if (busy) {
-            toast("Sedang memproses");
-            return;
-        }
-        busy = true;
-        if (engine.isPlaying()) {
-            engine.pause();
-            playBtn.setText("▶");
-        }
-        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        setStatus("Memulai... biarkan aplikasi terbuka sampai selesai.");
-
-        new Thread(() -> {
-            try {
-                File outDir = new File(getCacheDir(), "stems");
-                if (!outDir.exists()) outDir.mkdirs();
-                File[] old = outDir.listFiles();
-                if (old != null) for (File f : old) f.delete();
-
-                List<File> files = UmxSeparator.separate(this, song, modelDir(), outDir,
-                        (msg, frac) -> runOnUiThread(() ->
-                                setStatus(msg + " (" + Math.round(frac * 100) + "%)")));
-
-                List<Uri> uris = new ArrayList<>();
-                List<String> names = new ArrayList<>();
-                for (File f : files) {
-                    uris.add(Uri.fromFile(f));
-                    names.add(shortName(f.getName()));
-                }
-                runOnUiThread(() -> {
-                    busy = false;
-                    getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    loadStems(uris, names);
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> {
-                    busy = false;
-                    getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    setStatus("Gagal: " + e.getMessage());
-                });
             }
         }).start();
     }
